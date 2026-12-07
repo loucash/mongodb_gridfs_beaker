@@ -3,7 +3,7 @@ requires = ["setuptools>=77", "versioningit>=3.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "mongodb_gridfs_beaker"
+name = "mongodb-gridfs-beaker"
 dynamic = ["version"]
 description = "Beaker backend to write sessions and caches to a MongoDB GridFS"
 readme = { file = "README.md", content-type = "text/markdown" }
@@ -45,7 +45,7 @@ test = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/loucash/mongodb_gridfs_beaker"
+Homepage = "https://github.com/loucash/mongodb-gridfs-beaker"
 
 [project.entry-points."beaker.backends"]
 mongodb_gridfs = "mongodb_gridfs_beaker:MongoDBGridFSNamespaceManager"
