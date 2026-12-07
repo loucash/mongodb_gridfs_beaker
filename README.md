@@ -9,7 +9,7 @@ Based upon [mongodb_beaker].
 Really basic, first implementation of MongoDB GridFS as a backend
 storage for Beaker.
 
-# Configuration
+## Configuration
 
 Example configuration in Pylons project.
 
@@ -25,7 +25,7 @@ beaker.cache.navigation.url = mongodb://localhost:27017/beaker.navigation
 beaker.cache.navigation.expire = 86400
 ```
 
-# Using Beaker Sessions
+## Using Beaker Sessions
 
 Pylons application configuration for `mongodb_beaker` has the following
 session configuration.
@@ -33,6 +33,17 @@ session configuration.
 ```ini
 beaker.session.type = mongodb_gridfs
 beaker.session.url = mongodb://localhost:27017/beaker.sessions
+```
+
+## Development Sandbox
+
+Acquire sources, install Python virtual environment, and run software tests.
+
+```shell
+git clone https://github.com/loucash/mongodb_gridfs_beaker
+cd mongodb_gridfs_beaker
+uv pip install --editable='.[develop,test]'
+uv run poe check
 ```
 
 

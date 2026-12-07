@@ -32,8 +32,10 @@ dependencies = [
 
 [project.optional-dependencies]
 develop = [
+    "poethepoet<1",
     "ruff==0.17.*",
     "ty==0.0.107",
+    "validate-pyproject<1",
 ]
 test = [
     "legacy-cgi; python_version>='3.13'",
@@ -47,6 +49,38 @@ Homepage = "https://github.com/loucash/mongodb_gridfs_beaker"
 
 [project.entry-points."beaker.backends"]
 mongodb_gridfs = "mongodb_gridfs_beaker:MongoDBGridFSNamespaceManager"
+
+[tool.poe]
+tasks.check = [
+  "lint",
+  "test",
+]
+tasks.format = [
+  # Format project metadata.
+  #{ cmd = "pyproject-fmt --keep-full-version pyproject.toml" },
+  # Format code.
+  # Configure Ruff not to auto-fix a few items that are useful in workbench mode.
+  # e.g.: unused imports (F401), unused variables (F841), `print` statements (T201), commented-out code (ERA001)
+  { cmd = "ruff format" },
+  { cmd = "ruff check --fix --ignore=ERA --ignore=F401 --ignore=F841 --ignore=T20 --ignore=ERA001" },
+]
+tasks.lint = [
+  { cmd = "validate-pyproject pyproject.toml" },
+  { cmd = "ruff format --check" },
+  { cmd = "ruff check" },
+  { cmd = "ty check" },
+]
+tasks.test = { cmd = "pytest" }
+
+[tool.pytest]
+ini_options.minversion = "2.0"
+ini_options.addopts = """
+  -rfEXsS -p pytester --strict-markers --verbosity=3
+  --cov --cov-report=term-missing --cov-report=xml
+  """
+ini_options.xfail_strict = true
+ini_options.log_level = "DEBUG"
+ini_options.log_cli_level = "DEBUG"
 
 [tool.setuptools]
 include-package-data = true

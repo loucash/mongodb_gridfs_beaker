@@ -6,3 +6,4 @@
 cache
 .coverage
 coverage.xml
+uv.lock

@@ -73,9 +73,7 @@ jobs:
 
       - name: Run linters and software tests
         run: |
-          ruff check
-          ty check
-          pytest -vvv --cov=mongodb_gridfs_beaker --cov-branch --cov-report=term-missing --cov-report=xml
+          poe check
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7
