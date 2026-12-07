@@ -34,7 +34,7 @@ dependencies = [
 develop = [
     "poethepoet<1",
     "ruff==0.17.*",
-    "ty==0.0.107",
+    "ty==1.2.*",
     "validate-pyproject<1",
 ]
 test = [
