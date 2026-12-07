@@ -1,0 +1,58 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mongodb_gridfs_beaker"
+version = "0.6.0.dev1"
+description = "Beaker backend to write sessions and caches to a MongoDB GridFS"
+readme = { file = "README.md", content-type = "text/markdown" }
+requires-python = ">=3.10"
+license = "BSD-3-Clause"
+authors = [
+    { name = "Lukasz Biedrycki", email = "lukasz.biedrycki@gmail.com" },
+]
+keywords = ["mongo", "mongodb", "gridfs", "beaker", "cache", "session"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Other Environment",
+    "Environment :: Web Environment",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python",
+    "Topic :: Database",
+    "Topic :: Utilities",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+dependencies = [
+    "pymongo>=1.9,<5",
+    "beaker>=1.5",
+    "verlib2",
+]
+
+[project.optional-dependencies]
+develop = [
+    "ruff==0.17.*",
+    "ty==0.0.107",
+]
+test = [
+    "legacy-cgi; python_version>='3.13'",
+    "pytest",
+    "pytest-cov",
+    "WebTest",
+]
+
+[project.urls]
+Homepage = "https://github.com/loucash/mongodb_gridfs_beaker"
+
+[project.entry-points."beaker.backends"]
+mongodb_gridfs = "mongodb_gridfs_beaker:MongoDBGridFSNamespaceManager"
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+include = ["mongodb_gridfs_beaker*"]
+
+[tool.setuptools.package-data]
+mongodb_gridfs_beaker = ["py.typed"]

@@ -60,8 +60,6 @@ jobs:
       - name: Install project
         run: |
           uv pip install --editable='.[develop,test]'
-          uv pip install --requirement requirements-dev.txt
-          uv pip install --requirement requirements-test.txt
 
       - name: Set timezone
         uses: szenius/set-timezone@v2.0
