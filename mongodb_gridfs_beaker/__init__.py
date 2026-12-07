@@ -13,7 +13,10 @@ Based upon mongodb_beaker code.
 """
 
 import logging
+from importlib.metadata import version
 from typing import Any
+
+__version__ = version("mongodb_gridfs_beaker")
 
 log = logging.getLogger(__name__)
 
