@@ -86,3 +86,19 @@ def test_client_accepts_the_arguments():
         'mongodb://us%40er:p%2Fw%2Bd@localhost:27017/test',
         readPreference='secondaryPreferred', replicaset='rs0', connect=False)
     assert client.read_preference.mongos_mode == 'secondaryPreferred'
+
+
+def test_bytes_keys_are_stored_as_text(tmp_path):
+    with mock.patch.object(mongodb_gridfs_beaker, 'Connection') as client, \
+            mock.patch.object(mongodb_gridfs_beaker, 'GridFS') as gridfs:
+        manager = MongoDBGridFSNamespaceManager(
+            'ns', url='mongodb://localhost/test.keys_%s' % tmp_path.name,
+            lock_dir=str(tmp_path))
+        manager.set_value(b'key', 1)
+        assert b'key' in manager
+
+    query = {'namespace': 'ns', 'filename': 'key'}
+    files = client.return_value.__getitem__.return_value.__getitem__.return_value
+    files.find.assert_called_once_with(query)
+    gridfs.return_value.put.assert_called_once_with(mock.ANY, **query)
+    gridfs.return_value.get_last_version.assert_called_once_with(**query)
