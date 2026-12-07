@@ -76,7 +76,7 @@ tasks.test = { cmd = "pytest" }
 ini_options.minversion = "2.0"
 ini_options.addopts = """
   -rfEXsS -p pytester --strict-markers --verbosity=3
-  --cov --cov-report=term-missing --cov-report=xml
+  --cov=mongodb_gridfs_beaker --cov-report=term-missing --cov-report=xml
   """
 ini_options.xfail_strict = true
 ini_options.log_level = "DEBUG"
