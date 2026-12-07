@@ -1,5 +1,7 @@
 # mongodb_gridfs_beaker
 
+[![Coverage](https://codecov.io/gh/loucash/mongodb_gridfs_beaker/graph/badge.svg)](https://codecov.io/gh/loucash/mongodb_gridfs_beaker)
+
 [MongoDB] [GridFS] backend for [Beaker]'s caching / session system.
 
 Based upon [mongodb_beaker].

@@ -74,4 +74,14 @@ jobs:
         run: |
           ruff check
           ty check
-          pytest -vvv
+          pytest -vvv --cov=mongodb_gridfs_beaker --cov-branch --cov-report=term-missing --cov-report=xml
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.xml
+          disable_search: true
+          env_vars: PYTHON
+        env:
+          PYTHON: ${{ matrix.python-version }}

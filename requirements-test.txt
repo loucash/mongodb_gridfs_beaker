@@ -1,3 +1,4 @@
 legacy-cgi; python_version>='3.13'
 pytest
+pytest-cov
 WebTest
