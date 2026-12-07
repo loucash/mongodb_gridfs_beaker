@@ -48,6 +48,9 @@ jobs:
 
       - name: Acquire sources
         uses: actions/checkout@v7
+        with:
+          # versioningit derives the package version from Git tags.
+          fetch-depth: 0
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.3.3

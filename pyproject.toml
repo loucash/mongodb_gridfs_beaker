@@ -1,10 +1,10 @@
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools>=77", "versioningit>=3.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "mongodb_gridfs_beaker"
-version = "0.6.0.dev1"
+dynamic = ["version"]
 description = "Beaker backend to write sessions and caches to a MongoDB GridFS"
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.10"
@@ -56,3 +56,16 @@ include = ["mongodb_gridfs_beaker*"]
 
 [tool.setuptools.package-data]
 mongodb_gridfs_beaker = ["py.typed"]
+
+[tool.versioningit.vcs]
+method = "git-archive"
+default-tag = "v0.0.0"
+describe-subst = "$Format:%(describe:tags,match=v*)$"
+
+[tool.versioningit.next-version]
+method = "smallest-release"
+
+[tool.versioningit.format]
+distance = "{next_version}.dev{distance}+{vcs}{rev}"
+dirty = "{base_version}+d{build_date:%Y%m%d}"
+distance-dirty = "{next_version}.dev{distance}+{vcs}{rev}.d{build_date:%Y%m%d}"
