@@ -58,6 +58,12 @@ def _pop_slaveok(url):
         base += '?' + '&'.join(kept)
     return base, slaveok
 
+def _filename(key):
+    # Beaker's Cache passes keys as ASCII bytes; GridFS takes text only.
+    if isinstance(key, bytes):
+        return key.decode('ascii')
+    return key
+
 class MongoDBGridFSNamespaceManager(NamespaceManager):
 
     clients = SyncDict()
@@ -147,7 +153,7 @@ class MongoDBGridFSNamespaceManager(NamespaceManager):
             self.collection.remove({'namespace':self.namespace})
 
     def _get_file_for_key(self, key):
-        query = {'namespace': self.namespace, 'filename': key}
+        query = {'namespace': self.namespace, 'filename': _filename(key)}
         log.debug("[MongoDBGridFS] Get Query: %s", query)
         try:
             result = self.gridfs[1].get_last_version(**query)
@@ -186,7 +192,7 @@ class MongoDBGridFSNamespaceManager(NamespaceManager):
         return key in self
 
     def set_value(self, key, value, expiretime=None):
-        query = {'namespace': self.namespace, 'filename': key}
+        query = {'namespace': self.namespace, 'filename': _filename(key)}
         log.debug("[MongoDBGridFS %s] Set Key: %s" % (self.gridfs, query))
 
         try:
@@ -214,7 +220,7 @@ class MongoDBGridFSNamespaceManager(NamespaceManager):
         return [f.get("filename", "") for f in docs]
 
     def files_ids(self, key):
-        docs = self.collection.find({'namespace': self.namespace, 'filename':key})
+        docs = self.collection.find({'namespace': self.namespace, 'filename': _filename(key)})
         return [f.get("_id", "") for f in docs]
 
 class MongoDBGridFSContainer(Container):
