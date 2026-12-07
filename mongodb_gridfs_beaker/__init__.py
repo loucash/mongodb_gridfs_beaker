@@ -4,23 +4,23 @@
 # Lukasz Biedrycki <lukasz.biedrycki@gmail.com>
 #
 """
-==============
-mongodb_gridfs_beaker
-==============
-MongoDBGridFS backend for Beaker_.'s caching / session system.
+=====================
+mongodb-gridfs-beaker
+=====================
 
-Based upon mongodb_beaker code.
+MongoDBGridFS backend for Beaker's caching / session system.
+
+Based upon `mongodb_beaker` code.
 """
 
 import logging
 from importlib.metadata import version
 from typing import Any
 
-__version__ = version("mongodb_gridfs_beaker")
+__version__ = version("mongodb-gridfs-beaker")
 
 log = logging.getLogger(__name__)
 
-# Compatibility between pymongo<>3.0.0.
 import pymongo
 from beaker.container import Container, NamespaceManager
 from beaker.exceptions import MissingCacheParameter
