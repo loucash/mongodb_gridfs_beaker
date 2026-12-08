@@ -3,6 +3,7 @@ from unittest import mock
 
 import pymongo
 import pytest
+from gridfs.errors import FileExists, NoFile
 
 import mongodb_gridfs_beaker
 from mongodb_gridfs_beaker import MongoDBGridFSNamespaceManager, _pop_slaveok
@@ -119,3 +120,41 @@ def test_bytes_keys_are_stored_as_text(tmp_path):
     files.find.assert_called_once_with(query)
     gridfs.return_value.put.assert_called_once_with(mock.ANY, **query)
     gridfs.return_value.get_last_version.assert_called_once_with(**query)
+
+
+def test_bytes_keys_read_legacy_binary_filenames(tmp_path):
+    with (
+        mock.patch.object(mongodb_gridfs_beaker, "Connection"),
+        mock.patch.object(mongodb_gridfs_beaker, "GridFS") as gridfs,
+    ):
+        manager = MongoDBGridFSNamespaceManager(
+            "ns",
+            url=f"mongodb://localhost/test.legacy_{tmp_path.name}",
+            lock_dir=str(tmp_path),
+        )
+        gridfs.return_value.get_last_version.side_effect = NoFile("missing")
+        gridfs.return_value.find_one.return_value = mock.sentinel.legacy_file
+
+        assert b"key" in manager
+
+    gridfs.return_value.find_one.assert_called_once_with(
+        {"namespace": "ns", "filename": b"key"},
+        sort=[("uploadDate", pymongo.DESCENDING)],
+    )
+
+
+def test_set_value_retries_after_file_exists(tmp_path):
+    with (
+        mock.patch.object(mongodb_gridfs_beaker, "Connection"),
+        mock.patch.object(mongodb_gridfs_beaker, "GridFS") as gridfs,
+    ):
+        manager = MongoDBGridFSNamespaceManager(
+            "ns",
+            url=f"mongodb://localhost/test.retry_{tmp_path.name}",
+            lock_dir=str(tmp_path),
+        )
+        gridfs.return_value.put.side_effect = [FileExists("key"), None]
+
+        manager.set_value(b"key", 1)
+
+    assert gridfs.return_value.put.call_count == 2

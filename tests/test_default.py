@@ -1,10 +1,14 @@
+import pickle
 import unittest
+import uuid
 
 import pytest
 from beaker.cache import Cache, clsmap
 from beaker.exceptions import InvalidCacheBackendError
 from beaker.middleware import CacheMiddleware, SessionMiddleware
 from webtest import TestApp
+
+from mongodb_gridfs_beaker import MongoDBGridFSNamespaceManager
 
 # Compatibility between pymongo<>3.0.0.
 try:
@@ -289,3 +293,28 @@ class TestMongoInit(unittest.TestCase):
         assert "unknown" not in cache
         cache.remove_value("test")
         assert not cache.has_key("test")
+
+
+def test_legacy_byte_keys_are_replaced_safely(tmp_path):
+    collection = f"legacy_{uuid.uuid4().hex}"
+    manager = MongoDBGridFSNamespaceManager(
+        "legacy",
+        url=f"mongodb://localhost/test.{collection}",
+        lock_dir=str(tmp_path),
+    )
+    try:
+        gridfs = manager.gridfs[1]
+        query = {"namespace": "legacy", "filename": b"key"}
+        file_id = gridfs.put(pickle.dumps("old"), **query)
+
+        # Values written by older versions are still readable and deletable.
+        assert manager[b"key"] == "old"
+        assert manager.files_ids(b"key") == [file_id]
+
+        # Replacing them using byte keys must not raise FileExists.
+        manager.__delitem__(b"key")
+        gridfs.put(pickle.dumps("new"), **query)
+        assert manager[b"key"] == "new"
+    finally:
+        _mongo[f"{collection}.files"].drop()
+        _mongo[f"{collection}.chunks"].drop()

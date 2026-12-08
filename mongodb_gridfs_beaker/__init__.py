@@ -37,8 +37,9 @@ import pickle
 from urllib.parse import quote_plus
 
 from gridfs import GridFS
-from gridfs.errors import NoFile
+from gridfs.errors import FileExists, NoFile
 from pymongo import ASCENDING
+from pymongo.errors import DuplicateKeyError
 from pymongo.uri_parser import parse_uri
 
 IS_PYMONGO3 = LooseVersion(pymongo.version) >= LooseVersion("3.0.0")
@@ -63,7 +64,17 @@ def _pop_slaveok(url):
 def _filename(key):
     # Beaker's Cache passes keys as ASCII bytes; GridFS takes text only.
     if isinstance(key, bytes):
-        return key.decode("ascii")
+        return key.decode("ascii", "backslashreplace")
+    return key
+
+
+def _legacy_filename(key):
+    # Older versions stored Beaker's byte keys as-is, so they ended up in
+    # GridFS as BSON binary data instead of text.
+    if isinstance(key, bytes):
+        return key
+    if isinstance(key, str):
+        return key.encode("ascii", "backslashreplace")
     return key
 
 
@@ -165,12 +176,21 @@ class MongoDBGridFSNamespaceManager(NamespaceManager):
         try:
             result = self.gridfs[1].get_last_version(**query)
         except NoFile:
-            result = None
+            # Fall back to the representation used by older versions of this
+            # backend, where byte keys were stored as BSON binary data.
+            legacy_query = {
+                "namespace": self.namespace,
+                "filename": _legacy_filename(key),
+            }
+            log.debug("[MongoDBGridFS] Legacy Get Query: %s", legacy_query)
+            result = self.gridfs[1].find_one(
+                legacy_query, sort=[("uploadDate", pymongo.DESCENDING)]
+            )
         log.debug("[MongoDBGridFS] Get Result: %s", result)
         return result
 
     def __getitem__(self, key):
-        query = {"namespace": self.namespace, "filename": key}
+        query = {"namespace": self.namespace, "filename": _filename(key)}
         log.debug(f"[MongoDBGridFS {self.gridfs}] Get Key: {query}")
 
         result = self._get_file_for_key(key)
@@ -210,27 +230,42 @@ class MongoDBGridFSNamespaceManager(NamespaceManager):
 
         _mongo, gridfs = self.gridfs
         self.__delitem__(key)
-        gridfs.put(value, **query)
+        try:
+            gridfs.put(value, **query)
+        except (DuplicateKeyError, FileExists):
+            # Another writer may have inserted the same namespace/filename
+            # between the deletion above and this write. Remove it and retry.
+            self.__delitem__(key)
+            gridfs.put(value, **query)
 
     def __setitem__(self, key, value):
         self.set_value(key, value)
 
     def __delitem__(self, key):
-        query = {"namespace": self.namespace, "key": key}
+        query = {"namespace": self.namespace, "filename": _filename(key)}
         log.debug(f"[MongoDBGridFS {self.gridfs}] Del Key: {query}")
 
-        for file_id in self.files_ids(key):
+        for file_id in set(self.files_ids(key)):
             self.gridfs[1].delete(file_id)
 
     def keys(self):
         docs = self.collection.find({"namespace": self.namespace})
-        return [f.get("filename", "") for f in docs]
+        return [_filename(f.get("filename", "")) for f in docs]
 
     def files_ids(self, key):
-        docs = self.collection.find(
-            {"namespace": self.namespace, "filename": _filename(key)}
-        )
-        return [f.get("_id", "") for f in docs]
+        query = {"namespace": self.namespace, "filename": _filename(key)}
+        docs = self.collection.find(query)
+        file_ids = [f.get("_id", "") for f in docs]
+
+        # Also find files written by older versions, which used the raw byte
+        # key as the filename.
+        legacy_query = {
+            "namespace": self.namespace,
+            "filename": _legacy_filename(key),
+        }
+        if legacy_query != query:
+            file_ids.extend(self.collection.distinct("_id", legacy_query))
+        return file_ids
 
 
 class MongoDBGridFSContainer(Container):
