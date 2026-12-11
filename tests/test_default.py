@@ -9,7 +9,11 @@ from beaker.exceptions import InvalidCacheBackendError
 from beaker.middleware import CacheMiddleware, SessionMiddleware
 from webtest import TestApp
 
-from mongodb_gridfs_beaker import MongoDBGridFSNamespaceManager
+from mongodb_gridfs_beaker import (
+    _KEY_INDEX_NAME,
+    _LEGACY_KEY_INDEX_NAME,
+    MongoDBGridFSNamespaceManager,
+)
 
 # Compatibility between pymongo<>3.0.0.
 try:
@@ -341,6 +345,71 @@ def test_unique_key_index_is_migrated_to_non_unique(tmp_path):
         ]
         assert composite
         assert all(index.get("unique") is not True for index in composite)
+    finally:
+        _mongo[f"{collection}.files"].drop()
+        _mongo[f"{collection}.chunks"].drop()
+
+
+def test_legacy_auto_named_non_unique_index_is_replaced(tmp_path):
+    collection = f"index_legacy_name_{uuid.uuid4().hex}"
+    files = _mongo[f"{collection}.files"]
+    files.create_index([("namespace", 1), ("filename", 1)])
+
+    try:
+        MongoDBGridFSNamespaceManager(
+            "legacy",
+            url=f"mongodb://localhost/test.{collection}",
+            lock_dir=str(tmp_path),
+        )
+
+        indexes = files.index_information()
+        assert _LEGACY_KEY_INDEX_NAME not in indexes
+        assert indexes[_KEY_INDEX_NAME].get("unique") is not True
+    finally:
+        _mongo[f"{collection}.files"].drop()
+        _mongo[f"{collection}.chunks"].drop()
+
+
+def test_conflicting_index_name_is_replaced(tmp_path):
+    collection = f"index_conflict_{uuid.uuid4().hex}"
+    files = _mongo[f"{collection}.files"]
+    files.create_index([("filename", 1)], name=_KEY_INDEX_NAME)
+
+    try:
+        MongoDBGridFSNamespaceManager(
+            "legacy",
+            url=f"mongodb://localhost/test.{collection}",
+            lock_dir=str(tmp_path),
+        )
+
+        index = files.index_information()[_KEY_INDEX_NAME]
+        assert index["key"] == [("namespace", 1), ("filename", 1)]
+        assert index.get("unique") is not True
+    finally:
+        _mongo[f"{collection}.files"].drop()
+        _mongo[f"{collection}.chunks"].drop()
+
+
+def test_old_clients_can_create_their_index_name(tmp_path):
+    collection = f"index_compat_{uuid.uuid4().hex}"
+    files = _mongo[f"{collection}.files"]
+    manager = MongoDBGridFSNamespaceManager(
+        "legacy",
+        url=f"mongodb://localhost/test.{collection}",
+        lock_dir=str(tmp_path),
+    )
+
+    try:
+        # Simulate an old client creating its unique index with the legacy
+        # auto-generated name. It must not collide with the new index.
+        files.create_index([("namespace", 1), ("filename", 1)], unique=True)
+        assert _LEGACY_KEY_INDEX_NAME in files.index_information()
+
+        # The next connection migrates it again.
+        manager._create_mongo_connection()
+        indexes = files.index_information()
+        assert _LEGACY_KEY_INDEX_NAME not in indexes
+        assert indexes[_KEY_INDEX_NAME].get("unique") is not True
     finally:
         _mongo[f"{collection}.files"].drop()
         _mongo[f"{collection}.chunks"].drop()

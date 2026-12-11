@@ -48,6 +48,15 @@ IS_PYMONGO3 = LooseVersion(pymongo.version) >= LooseVersion("3.0.0")
 # writers can briefly race. Retry a few times before giving up.
 MAX_WRITE_ATTEMPTS = 5
 
+_KEY_INDEX_FIELDS = [("namespace", ASCENDING), ("filename", ASCENDING)]
+# Use a distinct name for the non-unique index. Older versions of this backend
+# create a unique index with the auto-generated name "namespace_1_filename_1",
+# and keeping that name occupied makes them fail with IndexKeySpecsConflict.
+_KEY_INDEX_NAME = "namespace_1_filename_1_nonunique"
+_LEGACY_KEY_INDEX_NAME = "namespace_1_filename_1"
+
+_INDEX_CONFLICT_CODES = {85, 86}  # IndexOptionsConflict, IndexKeySpecsConflict
+
 
 def _pop_slaveok(url):
     # pymongo 4 rejects a URL that has the legacy `slaveok` option.
@@ -79,6 +88,23 @@ def _legacy_filename(key):
     if isinstance(key, bytes):
         return key
     return None
+
+
+def _index_fields(index):
+    return [field for field, _direction in index.get("key", [])]
+
+
+def _is_key_index(index):
+    fields = _index_fields(index)
+    return len(fields) == 2 and set(fields) == {"namespace", "filename"}
+
+
+def _operation_failure_code(exc):
+    code = getattr(exc, "code", None)
+    if code is not None:
+        return code
+    details = getattr(exc, "details", None) or {}
+    return details.get("code")
 
 
 class MongoDBGridFSNamespaceManager(NamespaceManager):
@@ -160,21 +186,43 @@ class MongoDBGridFSNamespaceManager(NamespaceManager):
             indexes = {}
         if isinstance(indexes, dict):
             for name, index in indexes.items():
-                fields = [field for field, _direction in index.get("key", [])]
-                if (
-                    len(fields) == 2
-                    and set(fields) == {"namespace", "filename"}
-                    and index.get("unique") is True
-                ):
+                if not _is_key_index(index):
+                    continue
+                # Drop unique indexes and the old auto-named non-unique index.
+                # Freeing the auto-generated name lets older versions of this
+                # backend create their index without an IndexKeySpecsConflict.
+                if index.get("unique") is True or name == _LEGACY_KEY_INDEX_NAME:
                     log.info(
-                        "[MongoDBGridFS] Dropping unique index %r: %s", name, fields
+                        "[MongoDBGridFS] Dropping obsolete index %r: %s",
+                        name,
+                        _index_fields(index),
                     )
                     try:
                         collection.drop_index(name)
                     except OperationFailure:
                         # Another process may have migrated it already.
                         pass
-        collection.create_index([("namespace", ASCENDING), ("filename", ASCENDING)])
+
+        for attempt in range(1, 3):
+            try:
+                collection.create_index(_KEY_INDEX_FIELDS, name=_KEY_INDEX_NAME)
+                break
+            except OperationFailure as exc:
+                if (
+                    attempt == 2
+                    or _operation_failure_code(exc) not in _INDEX_CONFLICT_CODES
+                ):
+                    raise
+                # An index with the same name but different options exists.
+                # Drop it and recreate the index this backend expects.
+                log.warning(
+                    "[MongoDBGridFS] Replacing conflicting index %r",
+                    _KEY_INDEX_NAME,
+                )
+                try:
+                    collection.drop_index(_KEY_INDEX_NAME)
+                except OperationFailure:
+                    pass
         collection.create_index([("namespace", ASCENDING)])
 
         return (db, GridFS(db, self.url_collection))
