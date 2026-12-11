@@ -37,11 +37,25 @@ import pickle
 from urllib.parse import quote_plus
 
 from gridfs import GridFS
-from gridfs.errors import NoFile
+from gridfs.errors import FileExists, NoFile
 from pymongo import ASCENDING
+from pymongo.errors import DuplicateKeyError, OperationFailure
 from pymongo.uri_parser import parse_uri
 
 IS_PYMONGO3 = LooseVersion(pymongo.version) >= LooseVersion("3.0.0")
+
+# Cache entries are replaced with a delete-then-insert cycle, so concurrent
+# writers can briefly race. Retry a few times before giving up.
+MAX_WRITE_ATTEMPTS = 5
+
+_KEY_INDEX_FIELDS = [("namespace", ASCENDING), ("filename", ASCENDING)]
+# Use a distinct name for the non-unique index. Older versions of this backend
+# create a unique index with the auto-generated name "namespace_1_filename_1",
+# and keeping that name occupied makes them fail with IndexKeySpecsConflict.
+_KEY_INDEX_NAME = "namespace_1_filename_1_nonunique"
+_LEGACY_KEY_INDEX_NAME = "namespace_1_filename_1"
+
+_INDEX_CONFLICT_CODES = {85, 86}  # IndexOptionsConflict, IndexKeySpecsConflict
 
 
 def _pop_slaveok(url):
@@ -63,8 +77,34 @@ def _pop_slaveok(url):
 def _filename(key):
     # Beaker's Cache passes keys as ASCII bytes; GridFS takes text only.
     if isinstance(key, bytes):
-        return key.decode("ascii")
+        return key.decode("ascii", "backslashreplace")
     return key
+
+
+def _legacy_filename(key):
+    # Older versions stored Beaker's byte keys as-is, so they ended up in
+    # GridFS as BSON binary data instead of text. Text keys were already
+    # stored as text and have no separate legacy representation.
+    if isinstance(key, bytes):
+        return key
+    return None
+
+
+def _index_fields(index):
+    return [field for field, _direction in index.get("key", [])]
+
+
+def _is_key_index(index):
+    fields = _index_fields(index)
+    return len(fields) == 2 and set(fields) == {"namespace", "filename"}
+
+
+def _operation_failure_code(exc):
+    code = getattr(exc, "code", None)
+    if code is not None:
+        return code
+    details = getattr(exc, "details", None) or {}
+    return details.get("code")
 
 
 class MongoDBGridFSNamespaceManager(NamespaceManager):
@@ -134,9 +174,55 @@ class MongoDBGridFSNamespaceManager(NamespaceManager):
         db = conn[self.url_database]
 
         collection = db[f"{self.url_collection}.files"]
-        collection.create_index(
-            [("namespace", ASCENDING), ("filename", ASCENDING)], unique=True
-        )
+
+        # Older versions of this backend created a unique namespace/filename
+        # index. GridFS supports multiple versions of a file, and Beaker
+        # replaces values with a delete-then-insert cycle, so that constraint
+        # makes concurrent writes fail with DuplicateKeyError/FileExists.
+        # Migrate it to a non-unique index, which still supports fast lookups.
+        try:
+            indexes = collection.index_information()
+        except OperationFailure:
+            indexes = {}
+        if isinstance(indexes, dict):
+            for name, index in indexes.items():
+                if not _is_key_index(index):
+                    continue
+                # Drop unique indexes and the old auto-named non-unique index.
+                # Freeing the auto-generated name lets older versions of this
+                # backend create their index without an IndexKeySpecsConflict.
+                if index.get("unique") is True or name == _LEGACY_KEY_INDEX_NAME:
+                    log.info(
+                        "[MongoDBGridFS] Dropping obsolete index %r: %s",
+                        name,
+                        _index_fields(index),
+                    )
+                    try:
+                        collection.drop_index(name)
+                    except OperationFailure:
+                        # Another process may have migrated it already.
+                        pass
+
+        for attempt in range(1, 3):
+            try:
+                collection.create_index(_KEY_INDEX_FIELDS, name=_KEY_INDEX_NAME)
+                break
+            except OperationFailure as exc:
+                if (
+                    attempt == 2
+                    or _operation_failure_code(exc) not in _INDEX_CONFLICT_CODES
+                ):
+                    raise
+                # An index with the same name but different options exists.
+                # Drop it and recreate the index this backend expects.
+                log.warning(
+                    "[MongoDBGridFS] Replacing conflicting index %r",
+                    _KEY_INDEX_NAME,
+                )
+                try:
+                    collection.drop_index(_KEY_INDEX_NAME)
+                except OperationFailure:
+                    pass
         collection.create_index([("namespace", ASCENDING)])
 
         return (db, GridFS(db, self.url_collection))
@@ -165,12 +251,24 @@ class MongoDBGridFSNamespaceManager(NamespaceManager):
         try:
             result = self.gridfs[1].get_last_version(**query)
         except NoFile:
-            result = None
+            # Fall back to the representation used by older versions of this
+            # backend, where byte keys were stored as BSON binary data.
+            legacy_filename = _legacy_filename(key)
+            if legacy_filename is None:
+                return None
+            legacy_query = {
+                "namespace": self.namespace,
+                "filename": legacy_filename,
+            }
+            log.debug("[MongoDBGridFS] Legacy Get Query: %s", legacy_query)
+            result = self.gridfs[1].find_one(
+                legacy_query, sort=[("uploadDate", pymongo.DESCENDING)]
+            )
         log.debug("[MongoDBGridFS] Get Result: %s", result)
         return result
 
     def __getitem__(self, key):
-        query = {"namespace": self.namespace, "filename": key}
+        query = {"namespace": self.namespace, "filename": _filename(key)}
         log.debug(f"[MongoDBGridFS {self.gridfs}] Get Key: {query}")
 
         result = self._get_file_for_key(key)
@@ -210,27 +308,55 @@ class MongoDBGridFSNamespaceManager(NamespaceManager):
 
         _mongo, gridfs = self.gridfs
         self.__delitem__(key)
-        gridfs.put(value, **query)
+        for attempt in range(1, MAX_WRITE_ATTEMPTS + 1):
+            try:
+                gridfs.put(value, **query)
+                return
+            except (DuplicateKeyError, FileExists):
+                # Another writer may have inserted the same namespace/filename
+                # between the deletion above and this write. Remove it and
+                # retry. This can also happen once while an old unique index
+                # is being migrated (see `_create_mongo_connection`).
+                if attempt == MAX_WRITE_ATTEMPTS:
+                    raise
+                log.debug(
+                    "[MongoDBGridFS] Write conflict for %r, retrying (%d/%d)",
+                    key,
+                    attempt + 1,
+                    MAX_WRITE_ATTEMPTS,
+                )
+                self.__delitem__(key)
 
     def __setitem__(self, key, value):
         self.set_value(key, value)
 
     def __delitem__(self, key):
-        query = {"namespace": self.namespace, "key": key}
+        query = {"namespace": self.namespace, "filename": _filename(key)}
         log.debug(f"[MongoDBGridFS {self.gridfs}] Del Key: {query}")
 
-        for file_id in self.files_ids(key):
+        for file_id in set(self.files_ids(key)):
             self.gridfs[1].delete(file_id)
 
     def keys(self):
         docs = self.collection.find({"namespace": self.namespace})
-        return [f.get("filename", "") for f in docs]
+        return [_filename(f.get("filename", "")) for f in docs]
 
     def files_ids(self, key):
-        docs = self.collection.find(
-            {"namespace": self.namespace, "filename": _filename(key)}
-        )
-        return [f.get("_id", "") for f in docs]
+        query = {"namespace": self.namespace, "filename": _filename(key)}
+        docs = self.collection.find(query)
+        file_ids = [f.get("_id", "") for f in docs]
+
+        # Also find files written by older versions, which used the raw byte
+        # key as the filename.
+        legacy_filename = _legacy_filename(key)
+        if legacy_filename is not None:
+            legacy_query = {
+                "namespace": self.namespace,
+                "filename": legacy_filename,
+            }
+            if legacy_query != query:
+                file_ids.extend(self.collection.distinct("_id", legacy_query))
+        return file_ids
 
 
 class MongoDBGridFSContainer(Container):
