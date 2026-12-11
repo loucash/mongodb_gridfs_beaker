@@ -74,12 +74,11 @@ def _filename(key):
 
 def _legacy_filename(key):
     # Older versions stored Beaker's byte keys as-is, so they ended up in
-    # GridFS as BSON binary data instead of text.
+    # GridFS as BSON binary data instead of text. Text keys were already
+    # stored as text and have no separate legacy representation.
     if isinstance(key, bytes):
         return key
-    if isinstance(key, str):
-        return key.encode("ascii", "backslashreplace")
-    return key
+    return None
 
 
 class MongoDBGridFSNamespaceManager(NamespaceManager):
@@ -206,9 +205,12 @@ class MongoDBGridFSNamespaceManager(NamespaceManager):
         except NoFile:
             # Fall back to the representation used by older versions of this
             # backend, where byte keys were stored as BSON binary data.
+            legacy_filename = _legacy_filename(key)
+            if legacy_filename is None:
+                return None
             legacy_query = {
                 "namespace": self.namespace,
-                "filename": _legacy_filename(key),
+                "filename": legacy_filename,
             }
             log.debug("[MongoDBGridFS] Legacy Get Query: %s", legacy_query)
             result = self.gridfs[1].find_one(
@@ -298,12 +300,14 @@ class MongoDBGridFSNamespaceManager(NamespaceManager):
 
         # Also find files written by older versions, which used the raw byte
         # key as the filename.
-        legacy_query = {
-            "namespace": self.namespace,
-            "filename": _legacy_filename(key),
-        }
-        if legacy_query != query:
-            file_ids.extend(self.collection.distinct("_id", legacy_query))
+        legacy_filename = _legacy_filename(key)
+        if legacy_filename is not None:
+            legacy_query = {
+                "namespace": self.namespace,
+                "filename": legacy_filename,
+            }
+            if legacy_query != query:
+                file_ids.extend(self.collection.distinct("_id", legacy_query))
         return file_ids
 
 

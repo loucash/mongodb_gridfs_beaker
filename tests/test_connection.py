@@ -144,6 +144,23 @@ def test_bytes_keys_read_legacy_binary_filenames(tmp_path):
     )
 
 
+def test_text_keys_have_no_legacy_binary_representation(tmp_path):
+    with (
+        mock.patch.object(mongodb_gridfs_beaker, "Connection"),
+        mock.patch.object(mongodb_gridfs_beaker, "GridFS") as gridfs,
+    ):
+        manager = MongoDBGridFSNamespaceManager(
+            "ns",
+            url=f"mongodb://localhost/test.text_{tmp_path.name}",
+            lock_dir=str(tmp_path),
+        )
+        gridfs.return_value.get_last_version.side_effect = NoFile("missing")
+
+        assert manager.has_key("missing") is False
+
+    gridfs.return_value.find_one.assert_not_called()
+
+
 def test_set_value_retries_after_file_exists(tmp_path):
     with (
         mock.patch.object(mongodb_gridfs_beaker, "Connection"),
