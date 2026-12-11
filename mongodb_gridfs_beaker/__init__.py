@@ -39,10 +39,14 @@ from urllib.parse import quote_plus
 from gridfs import GridFS
 from gridfs.errors import FileExists, NoFile
 from pymongo import ASCENDING
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, OperationFailure
 from pymongo.uri_parser import parse_uri
 
 IS_PYMONGO3 = LooseVersion(pymongo.version) >= LooseVersion("3.0.0")
+
+# Cache entries are replaced with a delete-then-insert cycle, so concurrent
+# writers can briefly race. Retry a few times before giving up.
+MAX_WRITE_ATTEMPTS = 5
 
 
 def _pop_slaveok(url):
@@ -145,9 +149,33 @@ class MongoDBGridFSNamespaceManager(NamespaceManager):
         db = conn[self.url_database]
 
         collection = db[f"{self.url_collection}.files"]
-        collection.create_index(
-            [("namespace", ASCENDING), ("filename", ASCENDING)], unique=True
-        )
+
+        # Older versions of this backend created a unique namespace/filename
+        # index. GridFS supports multiple versions of a file, and Beaker
+        # replaces values with a delete-then-insert cycle, so that constraint
+        # makes concurrent writes fail with DuplicateKeyError/FileExists.
+        # Migrate it to a non-unique index, which still supports fast lookups.
+        try:
+            indexes = collection.index_information()
+        except OperationFailure:
+            indexes = {}
+        if isinstance(indexes, dict):
+            for name, index in indexes.items():
+                fields = [field for field, _direction in index.get("key", [])]
+                if (
+                    len(fields) == 2
+                    and set(fields) == {"namespace", "filename"}
+                    and index.get("unique") is True
+                ):
+                    log.info(
+                        "[MongoDBGridFS] Dropping unique index %r: %s", name, fields
+                    )
+                    try:
+                        collection.drop_index(name)
+                    except OperationFailure:
+                        # Another process may have migrated it already.
+                        pass
+        collection.create_index([("namespace", ASCENDING), ("filename", ASCENDING)])
         collection.create_index([("namespace", ASCENDING)])
 
         return (db, GridFS(db, self.url_collection))
@@ -230,13 +258,24 @@ class MongoDBGridFSNamespaceManager(NamespaceManager):
 
         _mongo, gridfs = self.gridfs
         self.__delitem__(key)
-        try:
-            gridfs.put(value, **query)
-        except (DuplicateKeyError, FileExists):
-            # Another writer may have inserted the same namespace/filename
-            # between the deletion above and this write. Remove it and retry.
-            self.__delitem__(key)
-            gridfs.put(value, **query)
+        for attempt in range(1, MAX_WRITE_ATTEMPTS + 1):
+            try:
+                gridfs.put(value, **query)
+                return
+            except (DuplicateKeyError, FileExists):
+                # Another writer may have inserted the same namespace/filename
+                # between the deletion above and this write. Remove it and
+                # retry. This can also happen once while an old unique index
+                # is being migrated (see `_create_mongo_connection`).
+                if attempt == MAX_WRITE_ATTEMPTS:
+                    raise
+                log.debug(
+                    "[MongoDBGridFS] Write conflict for %r, retrying (%d/%d)",
+                    key,
+                    attempt + 1,
+                    MAX_WRITE_ATTEMPTS,
+                )
+                self.__delitem__(key)
 
     def __setitem__(self, key, value):
         self.set_value(key, value)

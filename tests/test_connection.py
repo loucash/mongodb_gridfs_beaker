@@ -4,6 +4,7 @@ from unittest import mock
 import pymongo
 import pytest
 from gridfs.errors import FileExists, NoFile
+from pymongo.errors import DuplicateKeyError
 
 import mongodb_gridfs_beaker
 from mongodb_gridfs_beaker import MongoDBGridFSNamespaceManager, _pop_slaveok
@@ -158,3 +159,24 @@ def test_set_value_retries_after_file_exists(tmp_path):
         manager.set_value(b"key", 1)
 
     assert gridfs.return_value.put.call_count == 2
+
+
+def test_set_value_retries_repeated_write_conflicts(tmp_path):
+    with (
+        mock.patch.object(mongodb_gridfs_beaker, "Connection"),
+        mock.patch.object(mongodb_gridfs_beaker, "GridFS") as gridfs,
+    ):
+        manager = MongoDBGridFSNamespaceManager(
+            "ns",
+            url=f"mongodb://localhost/test.retry_more_{tmp_path.name}",
+            lock_dir=str(tmp_path),
+        )
+        gridfs.return_value.put.side_effect = [
+            FileExists("key"),
+            DuplicateKeyError("key"),
+            None,
+        ]
+
+        manager.set_value(b"key", 1)
+
+    assert gridfs.return_value.put.call_count == 3
